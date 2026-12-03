@@ -1,0 +1,43 @@
+name: Refresh verified roadmaps
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 */2 * *'
+permissions:
+  contents: write
+concurrency:
+  group: public-roadmap-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -p 'test_*.py'
+      - name: Collect and validate same-patch public cohorts
+        run: python build.py --champions champions.json --source .cache/cn --opgg-cache .cache/opgg --refresh --opgg --require-full --output .output
+      - name: Atomically publish validated snapshot
+        run: |
+          python - <<'PY'
+          import json, pathlib, re, shutil
+          root = pathlib.Path('.')
+          latest = json.loads(pathlib.Path('.output/manifest.json').read_text())
+          previous = json.loads(pathlib.Path('manifest.json').read_text())
+          keep = {latest['file'], previous['file']}
+          for path in root.glob('*.json'):
+              if re.fullmatch(r'[a-f0-9]{64}\.json', path.name) and path.name not in keep:
+                  path.unlink()
+          for name in [latest['file'], 'manifest.json']:
+              shutil.copyfile(pathlib.Path('.output')/name, root/name)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- '*.json'
+          if ! git diff --cached --quiet; then
+            git commit -m 'data: refresh verified same-patch roadmaps'
+            git push
+          fi
